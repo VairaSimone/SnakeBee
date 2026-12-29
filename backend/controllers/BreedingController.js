@@ -1,6 +1,7 @@
 import Breeding from '../models/Breeding.js';
 import Reptile from '../models/Reptile.js';
 import mongoose from 'mongoose';
+import QRCode from 'qrcode';
 import { logAction } from "../utils/logAction.js";
 import User from '../models/User.js';
 
@@ -383,6 +384,7 @@ export const registerHatching = async (req, res) => {
                 sex: 'Unknown', 
                 birthDate: hatchDate || new Date(),
                 weight: 0,
+                originBreeding: breeding._id,
                 status: 'active',
                 parents: {
                     mother: breeding.female?.name || 'Sconosciuta',

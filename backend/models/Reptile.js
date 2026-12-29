@@ -95,6 +95,18 @@ const reptileSchema = new Schema(
     birthDate: {
       type: Date
     },
+    // Peso iniziale/attuale del rettile, usato anche per registrare il peso dei nuovi nati.
+    weight: {
+      type: Number,
+      min: 0
+    },
+    // Collegamento esplicito alla riproduzione che ha generato questo rettile.
+    originBreeding: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Breeding',
+      default: null,
+      index: true
+    },
     qrCodeUrl: {
       type: String,
       default: null

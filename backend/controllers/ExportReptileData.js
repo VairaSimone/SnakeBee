@@ -5,6 +5,8 @@ import Reptile from '../models/Reptile.js';
 import Event from '../models/Event.js';
 import Feeding from '../models/Feeding.js';
 import Breeding from '../models/Breeding.js';
+import Transaction from '../models/Transaction.js';
+import FoodInventory from '../models/FoodInventory.js';
 import { logAction } from '../utils/logAction.js';
 import User from '../models/User.js';
 import { getUserPlan } from '../utils/getUserPlans.js'
@@ -66,31 +68,32 @@ const applyHeaderStyle = (sheet, t) => {
 // --- Controller Principale ---
 
 export const exportReptileData = async (req, res) => {
-  const t = req.t; // Helper per le traduzioni
+  const t = req.t;
 
-  // --- Helpers di Traduzione ---
-  const val = (v) => v || '';
-  const date = (d) => d ? new Date(d).toLocaleDateString(t('date_locale') || 'it-IT') : '';
-  const sex = (s) => s === 'M' ? t('male_morph') : s === 'F' ? t('female_morph') : t('unknown');
-  const bool = (b) => b ? t('yes') : t('no');
-  const status = (s) => {
+  const val = (value) => value ?? '';
+  const date = (value) => value ? new Date(value).toLocaleDateString(t('date_locale') || 'it-IT') : '';
+  const sex = (value) => value === 'M' ? t('male_morph') : value === 'F' ? t('female_morph') : t('unknown');
+  const bool = (value) => value ? t('yes') : t('no');
+  const status = (value) => {
     const statusMap = {
       active: t('status_active'),
       ceded: t('status_ceded'),
       deceased: t('status_deceased'),
       other: t('status_other'),
     };
-    return statusMap[s] || val(s);
+    return statusMap[value] || val(value);
   };
-  const outcome = (o) => {
+  const outcome = (value) => {
     const outcomeMap = {
       Success: t('Success'),
       Partial: t('Partial'),
       Failed: t('failed'),
       Unknown: t('Unfinished')
     };
-    return outcomeMap[o] || val(o);
-  }
+    return outcomeMap[value] || val(value);
+  };
+  const header = (key, fallback) => t(key, { defaultValue: fallback });
+  const list = (items) => Array.isArray(items) ? items.filter(Boolean).join('\n') : val(items);
 
   try {
     const userId = req.user.userid;
@@ -98,27 +101,27 @@ export const exportReptileData = async (req, res) => {
     const { plan } = getUserPlan(user);
 
     if (plan === 'APPRENTICE' || plan === 'NEOPHYTE') {
-      return res.status(403).json({
-        message: t('basic_plan')
-      });
+      return res.status(403).json({ message: t('basic_plan') });
     }
 
-    // --- Fetch Dati ---
     const reptiles = await Reptile.find({ user: userId }).lean();
-    const reptileIds = reptiles.map(r => r._id);
+    const reptileIds = reptiles.map((reptile) => reptile._id);
+    const [feedings, events, breedings, transactions, inventory] = await Promise.all([
+      Feeding.find({ reptile: { $in: reptileIds } }).sort({ date: -1 }).lean(),
+      Event.find({ reptile: { $in: reptileIds } }).sort({ date: -1 }).lean(),
+      Breeding.find({ user: userId }).populate('male female').sort({ year: -1 }).lean(),
+      Transaction.find({ user: userId }).sort({ date: -1 }).lean(),
+      FoodInventory.find({ user: userId }).sort({ foodType: 1, weightPerUnit: 1 }).lean()
+    ]);
 
-    const reptileMap = reptiles.reduce((acc, r) => {
-      acc[r._id] = {
-        name: r.name || '',
-        morph: r.morph || t('no_morph'),
-        sex: sex(r.sex)
-      };
-      return acc;
-    }, {});
-
-    const feedings = await Feeding.find({ reptile: { $in: reptileIds } }).sort({ date: -1 }).lean();
-    const events = await Event.find({ reptile: { $in: reptileIds } }).sort({ date: -1 }).lean();
-    const breedings = await Breeding.find({ user: userId }).populate('male female').sort({ year: -1 }).lean();
+    const reptileMap = new Map(reptiles.map((reptile) => [
+      String(reptile._id),
+      {
+        name: reptile.name || '',
+        morph: reptile.morph || t('no_morph'),
+        sex: sex(reptile.sex)
+      }
+    ]));
 
     const workbook = new ExcelJS.Workbook();
 
@@ -136,6 +139,8 @@ export const exportReptileData = async (req, res) => {
       { header: t('sold'), key: 'isSold' },
       { header: t('price'), key: 'price' },
       { header: t('priceCurrency'), key: 'priceCurrency' },
+      { header: header('purchase_price', 'Prezzo acquisto'), key: 'purchasePrice' },
+      { header: header('purchase_price_currency', 'Valuta acquisto'), key: 'purchasePriceCurrency' },
       { header: t('previous_owner'), key: 'previousOwner' },
       { header: t('ceded_to_name'), key: 'cededToName' },
       { header: t('ceded_to_surname'), key: 'cededToSurname' },
@@ -153,56 +158,89 @@ export const exportReptileData = async (req, res) => {
       { header: t('issue_date'), key: 'citesIssueDate' },
       { header: t('cites_load_n'), key: 'citesLoad' },
       { header: t('cites_unload_n'), key: 'citesUnload' },
+      { header: header('cites_file', 'Allegato CITES (URL)'), key: 'citesFileUrl' },
       { header: t('microchip_code'), key: 'microchipCode' },
       { header: t('implant_date'), key: 'microchipImplantDate' },
       { header: t('food_type'), key: 'foodType' },
       { header: t('weight_per_unit_g'), key: 'weightPerUnit' },
       { header: t('next_meal_day'), key: 'nextMealDay' },
+      { header: header('last_feeding_date', 'Data ultimo pasto'), key: 'lastFeedingDate' },
+      { header: header('next_feeding_date', 'Data prossimo pasto'), key: 'nextFeedingDate' },
+      { header: header('images', 'Immagini (URL)'), key: 'images' },
+      { header: header('qr_code_url', 'URL QR code'), key: 'qrCodeUrl' },
       { header: t('label'), key: 'labelText' },
       { header: t('label_color'), key: 'labelColor' },
       { header: t('notes'), key: 'notes' },
     ];
 
-    reptileSheet.addRows(reptiles.map(r => ({
-      name: val(r.name),
-      species: val(r.species),
-      morph: val(r.morph),
-      sex: sex(r.sex),
-      birthDate: date(r.birthDate),
-      status: status(r.status),
-      isBreeder: bool(r.isBreeder),
-      isPublic: bool(r.isPublic),
-      isSold: bool(r.isSold),
-      price: r.price?.amount || '',
-      priceCurrency: r.price?.currency || '',
-      previousOwner: val(r.previousOwner),
-      cededToName: r.status === 'ceded' ? val(r.cededTo?.name) : '',
-      cededToSurname: r.status === 'ceded' ? val(r.cededTo?.surname) : '',
-      cededToDate: r.status === 'ceded' ? date(r.cededTo?.date) : '',
-      cededToNotes: r.status === 'ceded' ? val(r.cededTo?.notes) : '',
-      deceasedDate: r.status === 'deceased' ? date(r.deceasedDetails?.date) : '',
-      deceasedNotes: r.status === 'deceased' ? val(r.deceasedDetails?.notes) : '',
-      father: val(r.parents?.father),
-      mother: val(r.parents?.mother),
-      statsBreedings: r.stats?.breedings || 0,
-      statsSuccess: r.stats?.successCount || 0,
-      statsOffspring: r.stats?.offspringCount || 0,
-      citesNumber: val(r.documents?.cites?.number),
-      citesIssuer: val(r.documents?.cites?.issuer),
-      citesIssueDate: date(r.documents?.cites?.issueDate),
-      citesLoad: val(r.documents?.cites?.load),
-      citesUnload: val(r.documents?.cites?.unload),
-      microchipCode: val(r.documents?.microchip?.code),
-      microchipImplantDate: date(r.documents?.microchip?.implantDate),
-      foodType: translateFoodType(r.foodType, t),
-      weightPerUnit: r.weightPerUnit ?? '',
-      nextMealDay: r.nextMealDay ?? '',
-      labelText: val(r.label?.text),
-      labelColor: val(r.label?.color),
-      notes: val(r.notes),
+    reptileSheet.addRows(reptiles.map((reptile) => ({
+      name: val(reptile.name),
+      species: val(reptile.species),
+      morph: val(reptile.morph),
+      sex: sex(reptile.sex),
+      birthDate: date(reptile.birthDate),
+      status: status(reptile.status),
+      isBreeder: bool(reptile.isBreeder),
+      isPublic: bool(reptile.isPublic),
+      isSold: bool(reptile.isSold),
+      price: reptile.price?.amount ?? '',
+      priceCurrency: val(reptile.price?.currency),
+      purchasePrice: reptile.purchasePrice?.amount ?? '',
+      purchasePriceCurrency: val(reptile.purchasePrice?.currency),
+      previousOwner: val(reptile.previousOwner),
+      cededToName: reptile.status === 'ceded' ? val(reptile.cededTo?.name) : '',
+      cededToSurname: reptile.status === 'ceded' ? val(reptile.cededTo?.surname) : '',
+      cededToDate: reptile.status === 'ceded' ? date(reptile.cededTo?.date) : '',
+      cededToNotes: reptile.status === 'ceded' ? val(reptile.cededTo?.notes) : '',
+      deceasedDate: reptile.status === 'deceased' ? date(reptile.deceasedDetails?.date) : '',
+      deceasedNotes: reptile.status === 'deceased' ? val(reptile.deceasedDetails?.notes) : '',
+      father: val(reptile.parents?.father),
+      mother: val(reptile.parents?.mother),
+      statsBreedings: reptile.stats?.breedings ?? 0,
+      statsSuccess: reptile.stats?.successCount ?? 0,
+      statsOffspring: reptile.stats?.offspringCount ?? 0,
+      citesNumber: val(reptile.documents?.cites?.number),
+      citesIssuer: val(reptile.documents?.cites?.issuer),
+      citesIssueDate: date(reptile.documents?.cites?.issueDate),
+      citesLoad: val(reptile.documents?.cites?.load),
+      citesUnload: val(reptile.documents?.cites?.unload),
+      citesFileUrl: val(reptile.documents?.cites?.fileUrl),
+      microchipCode: val(reptile.documents?.microchip?.code),
+      microchipImplantDate: date(reptile.documents?.microchip?.implantDate),
+      foodType: translateFoodType(reptile.foodType, t),
+      weightPerUnit: reptile.weightPerUnit ?? '',
+      nextMealDay: reptile.nextMealDay ?? '',
+      lastFeedingDate: date(reptile.lastFeedingDate),
+      nextFeedingDate: date(reptile.nextFeedingDate),
+      images: list(reptile.image),
+      qrCodeUrl: val(reptile.qrCodeUrl),
+      labelText: val(reptile.label?.text),
+      labelColor: val(reptile.label?.color),
+      notes: val(reptile.notes),
     })));
-
     applyHeaderStyle(reptileSheet, t);
+
+    // --- Foglio: Test PCR (una riga per test) ---
+    const pcrSheet = workbook.addWorksheet(header('pcr_tests', 'Test PCR'));
+    pcrSheet.columns = [
+      { header: t('reptile_name'), key: 'reptileName' },
+      { header: t('reptile_morph'), key: 'reptileMorph' },
+      { header: t('species'), key: 'species' },
+      { header: header('pcr_disease', 'Patogeno / malattia'), key: 'disease' },
+      { header: header('test_date', 'Data test'), key: 'testDate' },
+      { header: header('pcr_result', 'Risultato'), key: 'result' },
+      { header: t('notes'), key: 'notes' },
+    ];
+    pcrSheet.addRows(reptiles.flatMap((reptile) => (reptile.pcrTests || []).map((test) => ({
+      reptileName: val(reptile.name),
+      reptileMorph: val(reptile.morph),
+      species: val(reptile.species),
+      disease: val(test.disease),
+      testDate: date(test.testDate),
+      result: val(test.result),
+      notes: val(test.notes),
+    }))));
+    applyHeaderStyle(pcrSheet, t);
 
     // --- Foglio: Pasti ---
     const feedingSheet = workbook.addWorksheet(t('feedings'));
@@ -216,21 +254,33 @@ export const exportReptileData = async (req, res) => {
       { header: t('next_feeding'), key: 'nextFeedingDate' },
       { header: t('eaten'), key: 'wasEaten' },
       { header: t('retry_after_days'), key: 'retryAfterDays' },
+      { header: header('meal_cost', 'Costo pasto'), key: 'mealCost' },
+      { header: header('supplements', 'Integratori'), key: 'supplements' },
+      { header: header('medication_name', 'Farmaco'), key: 'medicationName' },
+      { header: header('medication_dosage', 'Dosaggio farmaco'), key: 'medicationDosage' },
+      { header: header('medication_administered', 'Farmaco somministrato'), key: 'medicationAdministered' },
       { header: t('notes'), key: 'notes' },
     ];
-    feedingSheet.addRows(feedings.map(f => ({
-      reptileName: reptileMap[f.reptile]?.name || t('reptile_not_found'),
-      reptileMorph: reptileMap[f.reptile]?.morph || '',
-      date: date(f.date),
-      foodType: val(f.foodType),
-      quantity: f.quantity,
-      weightPerUnit: f.weightPerUnit ?? '',
-      nextFeedingDate: date(f.nextFeedingDate),
-      wasEaten: bool(f.wasEaten),
-      retryAfterDays: f.retryAfterDays ?? '',
-      notes: val(f.notes)
-    })));
-
+    feedingSheet.addRows(feedings.map((feeding) => {
+      const reptile = reptileMap.get(String(feeding.reptile)) || {};
+      return {
+        reptileName: reptile.name || t('reptile_not_found'),
+        reptileMorph: reptile.morph || '',
+        date: date(feeding.date),
+        foodType: val(feeding.foodType),
+        quantity: feeding.quantity ?? '',
+        weightPerUnit: feeding.weightPerUnit ?? '',
+        nextFeedingDate: date(feeding.nextFeedingDate),
+        wasEaten: bool(feeding.wasEaten),
+        retryAfterDays: feeding.retryAfterDays ?? '',
+        mealCost: feeding.mealCost ?? 0,
+        supplements: list(feeding.supplements),
+        medicationName: val(feeding.medication?.name),
+        medicationDosage: val(feeding.medication?.dosage),
+        medicationAdministered: bool(feeding.medication?.administered),
+        notes: val(feeding.notes)
+      };
+    }));
     applyHeaderStyle(feedingSheet, t);
 
     // --- Foglio: Eventi ---
@@ -242,17 +292,24 @@ export const exportReptileData = async (req, res) => {
       { header: t('date'), key: 'date' },
       { header: t('notes'), key: 'notes' },
       { header: t('weight_g'), key: 'weight' },
+      { header: header('cost_amount', 'Costo'), key: 'costAmount' },
+      { header: header('cost_currency', 'Valuta costo'), key: 'costCurrency' },
+      { header: header('cost_description', 'Descrizione costo'), key: 'costDescription' },
     ];
-
-    eventSheet.addRows(events.map(e => ({
-      reptileName: reptileMap[e.reptile]?.name || t('reptile_not_found'),
-      reptileMorph: reptileMap[e.reptile]?.morph || '',
-      type: translateEventType(e.type, t),
-      date: date(e.date),
-      notes: val(e.notes),
-      weight: e.type === 'weight' ? e.weight : '',
-    })));
-
+    eventSheet.addRows(events.map((event) => {
+      const reptile = reptileMap.get(String(event.reptile)) || {};
+      return {
+        reptileName: reptile.name || t('reptile_not_found'),
+        reptileMorph: reptile.morph || '',
+        type: translateEventType(event.type, t),
+        date: date(event.date),
+        notes: val(event.notes),
+        weight: event.type === 'weight' ? event.weight ?? '' : '',
+        costAmount: event.cost?.amount ?? '',
+        costCurrency: val(event.cost?.currency),
+        costDescription: val(event.cost?.description),
+      };
+    }));
     applyHeaderStyle(eventSheet, t);
 
     // --- Foglio: Accoppiamenti ---
@@ -273,64 +330,214 @@ export const exportReptileData = async (req, res) => {
     ];
 
     const eventMap = breedingEventMap(t);
-
-    breedingSheet.addRows(breedings.map(b => ({
-      year: b.year,
-      species: val(b.species),
-      morphCombo: val(b.morphCombo),
-      male: b.male?.morph || t('n_a'),
-      female: b.female?.morph || t('n_a'),
-      isLiveBirth: bool(b.isLiveBirth),
-      clutchTotal: b.clutchSize?.total ?? '',
-      clutchFertile: b.clutchSize?.fertile ?? '',
-      clutchHatchedOrBorn: b.clutchSize?.hatchedOrBorn ?? '',
-      outcome: outcome(b.outcome),
-      events: b.events?.map(ev =>
-        `${eventMap[ev.type] || ev.type} - ${date(ev.date)}`
-      ).join(', ') || '',
-      notes: val(b.notes)
+    breedingSheet.addRows(breedings.map((breeding) => ({
+      year: breeding.year,
+      species: val(breeding.species),
+      morphCombo: val(breeding.morphCombo),
+      male: breeding.male?.morph || t('n_a'),
+      female: breeding.female?.morph || t('n_a'),
+      isLiveBirth: bool(breeding.isLiveBirth),
+      clutchTotal: breeding.clutchSize?.total ?? '',
+      clutchFertile: breeding.clutchSize?.fertile ?? '',
+      clutchHatchedOrBorn: breeding.clutchSize?.hatchedOrBorn ?? '',
+      outcome: outcome(breeding.outcome),
+      events: (breeding.events || []).map((event) => {
+        const eventName = eventMap[event.type] || event.type;
+        const eventNotes = event.notes ? ' - ' + event.notes : '';
+        return eventName + ' - ' + date(event.date) + eventNotes;
+      }).join('\n'),
+      notes: val(breeding.notes)
     })));
-
     applyHeaderStyle(breedingSheet, t);
 
-    // --- FOGLIO: Nati (Hatchlings) - NUOVO ---
+    // --- Foglio: Nati ---
+    // I nuovi nati sono documentati come record Reptile, collegati alla riproduzione.
+    // Per i record creati prima di originBreeding, recuperiamo il collegamento dalla nota automatica.
+    const hatchlingClauses = [{ originBreeding: { $in: breedings.map((breeding) => breeding._id) } }];
+    breedings.forEach((breeding) => {
+      hatchlingClauses.push({
+        notes: { $regex: 'Generato automaticamente dalla riproduzione #' + String(breeding._id) }
+      });
+    });
+    const hatchlingReptiles = breedings.length
+      ? await Reptile.find({ user: userId, $or: hatchlingClauses }).lean()
+      : [];
+
+    const breedingById = new Map(breedings.map((breeding) => [String(breeding._id), breeding]));
+    const latestWeightByReptile = new Map();
+    events.forEach((event) => {
+      if (event.type === 'weight' && event.weight != null) {
+        const reptileId = String(event.reptile);
+        if (!latestWeightByReptile.has(reptileId)) {
+          latestWeightByReptile.set(reptileId, event.weight);
+        }
+      }
+    });
+
+    const hatchlingRows = hatchlingReptiles.map((hatchling) => {
+      let breedingId = hatchling.originBreeding ? String(hatchling.originBreeding) : null;
+      if (!breedingId) {
+        const match = String(hatchling.notes || '').match(/riproduzione #([a-f0-9]{24})/i);
+        breedingId = match?.[1] || null;
+      }
+      const breeding = breedingId ? breedingById.get(breedingId) : null;
+      if (!breeding) return null;
+
+      const recordedWeight = latestWeightByReptile.get(String(hatchling._id));
+      return {
+        year: breeding.year,
+        morphCombo: val(breeding.morphCombo),
+        name: val(hatchling.name),
+        morph: val(hatchling.morph),
+        sex: sex(hatchling.sex),
+        birthDate: date(hatchling.birthDate),
+        weight: recordedWeight ?? hatchling.weight ?? '',
+      };
+    }).filter(Boolean);
+
     const hatchlingSheet = workbook.addWorksheet(t('hatchlings'));
     hatchlingSheet.columns = [
       { header: t('breeding_year'), key: 'year' },
       { header: t('breeding_combo'), key: 'morphCombo' },
+      { header: header('name', 'Nome'), key: 'name' },
       { header: t('morph'), key: 'morph' },
       { header: t('sex'), key: 'sex' },
+      { header: t('birth_date'), key: 'birthDate' },
       { header: t('weight_g'), key: 'weight' },
     ];
-
-    const allHatchlings = breedings.flatMap(b =>
-      (b.hatchlings || []).map(h => ({
-        year: b.year,
-        morphCombo: val(b.morphCombo),
-        morph: val(h.morph),
-        sex: val(h.sex), // Qui usiamo 'val' perché M/F/Unknown non necessita traduzione
-        weight: h.weight ?? '',
-      }))
-    );
-
-    hatchlingSheet.addRows(allHatchlings);
+    hatchlingSheet.addRows(hatchlingRows);
     applyHeaderStyle(hatchlingSheet, t);
+
+    // --- Foglio: Finanze ---
+    // Il foglio unifica transazioni manuali e movimenti automatici usati nel riepilogo finanziario.
+    const financeRows = [];
+    reptiles.forEach((reptile) => {
+      if (Number(reptile.purchasePrice?.amount) > 0) {
+        financeRows.push({
+          type: header('expense', 'Uscita'),
+          category: header('animal_purchase', 'Acquisto animale'),
+          amount: Number(reptile.purchasePrice.amount),
+          currency: reptile.purchasePrice.currency || 'EUR',
+          date: date(reptile.purchaseDate || reptile.createdAt),
+          description: 'Acquisto: ' + (reptile.name || reptile.morph || reptile.species) + ' (data registrazione rettile)',
+          source: 'Rettili'
+        });
+      }
+
+      if ((reptile.status === 'ceded' || reptile.isSold) && Number(reptile.price?.amount) > 0) {
+        financeRows.push({
+          type: header('income', 'Entrata'),
+          category: header('animal_sale', 'Vendita animale'),
+          amount: Number(reptile.price.amount),
+          currency: reptile.price.currency || 'EUR',
+          date: date(reptile.cededTo?.date || reptile.saleDate || reptile.updatedAt || reptile.createdAt),
+          description: 'Vendita/cessione: ' + (reptile.name || reptile.morph || reptile.species),
+          source: 'Rettili'
+        });
+      }
+    });
+
+    events.forEach((event) => {
+      if (event.type === 'vet' && Number(event.cost?.amount) > 0) {
+        const reptile = reptileMap.get(String(event.reptile)) || {};
+        financeRows.push({
+          type: header('expense', 'Uscita'),
+          category: header('veterinary_expense', 'Spesa veterinaria'),
+          amount: Number(event.cost.amount),
+          currency: event.cost.currency || 'EUR',
+          date: date(event.date),
+          description: val(event.cost.description) || ('Spesa veterinaria: ' + (reptile.name || reptile.morph || 'rettile')),
+          source: 'Eventi'
+        });
+      }
+    });
+
+    feedings.forEach((feeding) => {
+      if (feeding.wasEaten && Number(feeding.mealCost) > 0) {
+        const reptile = reptileMap.get(String(feeding.reptile)) || {};
+        financeRows.push({
+          type: header('expense', 'Uscita'),
+          category: header('food_expense', 'Costo alimentazione'),
+          amount: Number(feeding.mealCost),
+          currency: 'EUR',
+          date: date(feeding.date),
+          description: 'Pasto: ' + (reptile.name || reptile.morph || 'rettile') + ' - ' + val(feeding.foodType),
+          source: 'Pasti'
+        });
+      }
+    });
+
+    transactions.forEach((transaction) => {
+      financeRows.push({
+        type: transaction.type === 'income' ? header('income', 'Entrata') : header('expense', 'Uscita'),
+        category: val(transaction.category),
+        amount: Number(transaction.amount),
+        currency: transaction.currency || 'EUR',
+        date: date(transaction.date),
+        description: val(transaction.description),
+        source: 'Transazioni manuali'
+      });
+    });
+
+    const financeSheet = workbook.addWorksheet(header('finances', 'Finanze'));
+    financeSheet.columns = [
+      { header: header('transaction_type', 'Tipo movimento'), key: 'type' },
+      { header: header('category', 'Categoria'), key: 'category' },
+      { header: header('amount', 'Importo'), key: 'amount' },
+      { header: header('currency', 'Valuta'), key: 'currency' },
+      { header: t('date'), key: 'date' },
+      { header: t('description', { defaultValue: 'Descrizione' }), key: 'description' },
+      { header: header('source', 'Origine'), key: 'source' },
+    ];
+    financeSheet.addRows(financeRows);
+    applyHeaderStyle(financeSheet, t);
+
+    // --- Foglio: Inventario cibo ---
+    const inventorySheet = workbook.addWorksheet(header('food_inventory', 'Inventario cibo'));
+    inventorySheet.columns = [
+      { header: t('food_type'), key: 'foodType' },
+      { header: t('quantity'), key: 'quantity' },
+      { header: t('weight_per_unit_g'), key: 'weightPerUnit' },
+      { header: header('cost_per_unit', 'Costo unitario'), key: 'costPerUnit' },
+      { header: header('total_inventory_value', 'Valore totale scorta'), key: 'totalValue' },
+      { header: header('currency', 'Valuta'), key: 'currency' },
+      { header: header('created_at', 'Creato il'), key: 'createdAt' },
+      { header: header('updated_at', 'Aggiornato il'), key: 'updatedAt' },
+    ];
+    inventorySheet.addRows(inventory.map((item) => ({
+      foodType: val(item.foodType),
+      quantity: item.quantity ?? 0,
+      weightPerUnit: item.weightPerUnit ?? '',
+      costPerUnit: item.costPerUnit ?? 0,
+      totalValue: Number(((item.quantity || 0) * (item.costPerUnit || 0)).toFixed(2)),
+      currency: 'EUR',
+      createdAt: date(item.createdAt),
+      updatedAt: date(item.updatedAt),
+    })));
+    applyHeaderStyle(inventorySheet, t);
 
     // --- Invio del file Excel ---
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename=SnakeBee_Export.xlsx');
 
-    // Ordina i fogli
-    workbook.worksheets.sort((a, b) => {
-      const order = [t('reptiles'), t('feedings'), t('events'), t('breeding'), t('hatchlings')];
-      return order.indexOf(a.name) - order.indexOf(b.name);
-    });
+    const sheetOrder = [
+      t('reptiles'),
+      header('pcr_tests', 'Test PCR'),
+      t('feedings'),
+      t('events'),
+      t('breeding'),
+      t('hatchlings'),
+      header('finances', 'Finanze'),
+      header('food_inventory', 'Inventario cibo')
+    ];
+    workbook.worksheets.sort((first, second) =>
+      sheetOrder.indexOf(first.name) - sheetOrder.indexOf(second.name)
+    );
 
     await workbook.xlsx.write(res);
     res.end();
-
-  } catch (err) {
-    console.error('Excel export error:', err);
+  } catch (error) {
+    console.error('Excel export error:', error);
     if (!res.headersSent) {
       res.status(500).send({ message: t('export_error') });
     }
